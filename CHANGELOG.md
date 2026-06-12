@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.7 — 2026-06-12
+
+### Fixed
+- **Hume EVI session: full audio I/O** (RQ-15). The 0.4.6 adapter was the
+  v0.4.3 structural scaffold: it connected and wired callbacks but never
+  captured mic audio (no `sendAudioInput`) and dropped `audio_output`
+  frames unplayed — sessions opened a chat and starved to
+  INACTIVITY_TIMEOUT. The session now uses `hume-audio-io` (shipped dormant
+  in 0.4.6): AudioWorklet 20ms mic frames → base64 PCM16 →
+  `sendAudioInput`, `audio_output` → gapless Web Audio playback, analyser
+  nodes on both paths, ScriptProcessor fallback. `session_settings`
+  (linear16/48kHz/mono) is sent on socket open — EVI closes Code 1000 for
+  raw PCM without it. `hume` added to tsup externals.
+  Verified: hard-conversations fake-mic E2E + console markers on BOTH dev
+  and production Next.js builds.
+
+
 
 ## v0.4.6 — 2026-06-11
 

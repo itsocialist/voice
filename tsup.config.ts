@@ -35,6 +35,7 @@ export default defineConfig({
     'next',
     '@elevenlabs/client',
     '@elevenlabs/react',
+    'hume',
   ],
   // Preserve directive comments like "use client" at the top of React files.
   // esbuild strips them by default; this banner pattern keeps them per-entry.

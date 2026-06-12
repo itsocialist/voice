@@ -1,6 +1,6 @@
 {
   "name": "@itsocialist/voice",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "Multi-provider voice library for Next.js: ElevenLabs, Fish Audio, OpenAI TTS, Deepgram STT, and ElevenLabs ConvAI \u2014 with React hooks and drop-in route handlers",
   "type": "module",
   "main": "./dist/index.cjs",

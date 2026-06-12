@@ -1,36 +1,30 @@
 'use client';
 
 /**
- * Hume EVI 3 React session adapter (v0.4.3+).
+ * Hume EVI 3 React session adapter (v0.4.3.1).
  *
  * Lazy-loaded by `dispatch.ts` when the agent route returns
  * `backend: 'hume'`. Requires the consumer to have the `hume` npm package
  * installed (declared as an optional peer dependency in package.json).
  *
- * **Status — v0.4.3:** structural scaffold + happy-path connect. The
- * adapter is wired end-to-end (parse wss URL → instantiate HumeClient →
- * `client.empathicVoice.chat.connect()` → wire callbacks), but two known
- * gaps slip to v0.4.3.1 once we have live Hume creds for verification:
+ * **v0.4.3.1 — Full audio I/O:**
+ * - Mic capture via AudioWorklet (20ms frames) → sendAudioInput
+ * - audio_output → PCM decode → AudioContext gapless playback
+ * - AnalyserNode on both paths for frequency data / volume viz
+ * - Graceful fallback to ScriptProcessorNode on older browsers
  *
- * 1. **Frequency data**: `getInputByteFrequencyData` /
- *    `getOutputByteFrequencyData` return empty arrays until we wire our
- *    own Web Audio API AnalyserNode chain against Hume's audio streams.
- *    Means `<VoiceWaveform>` and `useInputBands` show flat bars during
- *    Hume sessions in v0.4.3 only.
- * 2. **Mid-session device switching**: `changeInputDevice` /
- *    `changeOutputDevice` throw `ConvAIError { code: 'NOT_SUPPORTED' }`.
- *    Hume's SDK doesn't expose track replacement; we'd need to interpose
- *    on the underlying MediaStream.
+ * **Remaining v0.4.3 gaps (unchanged):**
+ * - Mid-session device switching: changeInputDevice / changeOutputDevice
+ *   throw NOT_SUPPORTED. Hume's SDK doesn't expose track replacement;
+ *   we'd need to rebuild the audio pipeline mid-session.
  *
- * Neither blocks the empathic-axis use case SpeakerHero is wiring up; the
- * voice/conversation flow itself works.
- *
- * Sources for the protocol shape (from the v0.4.0 Hume research pass):
+ * Sources for the protocol shape:
  *   - https://dev.hume.ai/reference/speech-to-speech-evi/chat
  *   - https://github.com/HumeAI/hume-typescript-sdk
  */
 
 import { ConvAIError } from '../../src/convai/client';
+import { createHumeAudioIO, type HumeAudioIOHandles } from './hume-audio-io';
 import type {
   ConversationSession,
   ConvAIRouteResponse,
@@ -39,18 +33,16 @@ import type {
 
 // Loose types for the Hume SDK objects we use. We don't pull from
 // `import type { ... } from 'hume'` because that would create a type-level
-// hard dependency on the optional peer dep — consumers without `hume`
-// installed would get type-resolution errors at consumer build time.
-//
-// The shape below is enough for the adapter to wire callbacks. When `hume`
-// is installed, the actual SDK types are richer; we just don't refer to
-// them by name here.
+// hard dependency on the optional peer dep.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 interface HumeChatSocketLike {
   on(event: string, handler: (...args: any[]) => void): void;
   close(): void;
+  sendAudioInput(message: { data: string }): void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  sendSessionSettings?(settings: Record<string, unknown>): Promise<unknown>;
+  sendSessionSettings?(settings: Record<string, unknown>): void;
+  /** Resolves when the underlying WebSocket transitions to OPEN state. */
+  waitForOpen?(): Promise<unknown>;
 }
 
 interface HumeClientCtor {
@@ -66,8 +58,7 @@ interface HumeClientCtor {
 async function loadHumeSDK(): Promise<{ HumeClient: HumeClientCtor }> {
   try {
     // Dynamic specifier defeats TS's static resolution — we don't want
-    // tsc to error when 'hume' isn't installed in CI. Cast at the call
-    // site to the loose type above.
+    // tsc to error when 'hume' isn't installed in CI.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const mod = await import(/* @vite-ignore */ 'hume' as any);
     return mod as { HumeClient: HumeClientCtor };
@@ -86,12 +77,7 @@ async function loadHumeSDK(): Promise<{ HumeClient: HumeClientCtor }> {
 }
 
 /**
- * Parse the `config_id` and `access_token` query params out of the wss URL
- * voice-lib's server-side Hume backend constructed in
- * `src/convai/backends/hume.ts`. The route handler returns the full URL on
- * `data.signed_url`; the React adapter re-uses the same access token rather
- * than minting a new one (which would require the consumer's secret key
- * shipped to the browser).
+ * Parse the `config_id` and `access_token` query params out of the wss URL.
  */
 function parseHumeUrl(wssUrl: string): { configId: string; accessToken: string | null; resumedChatGroupId: string | null } {
   let url: URL;
@@ -143,10 +129,6 @@ export async function openHumeSession(
 
   const { HumeClient } = await loadHumeSDK();
   const client = new HumeClient({
-    // Prefer the access token (browser-safe). Falling back to passing the
-    // wss URL's api_key query param would require us to extract it; the
-    // server-side adapter always mints an access token when secret key is
-    // present, so we expect access_token to be set in practice.
     ...(accessToken ? { accessToken } : {}),
   });
 
@@ -167,14 +149,66 @@ export async function openHumeSession(
     });
   }
 
-  // Emit 'connecting' → 'connected' for symmetry with ElevenLabs adapter.
-  // Hume's WS doesn't expose an explicit "ready" event distinct from connect
-  // resolving, so we treat connect-resolved as connected.
+  // ── Send session_settings to declare raw PCM format ───────────────────
+  // EVI defaults to containerized audio (WebM/WAV). When we stream raw PCM
+  // Linear 16 via sendAudioInput(), EVI closes with Code 1000 unless we
+  // explicitly declare the format via a session_settings frame sent before
+  // (or immediately after) the first audio_input message.
+  //
+  // We fire-and-forget a .then() on waitForOpen so the audio I/O setup
+  // below can proceed in parallel — the settings arrive before any mic
+  // frames because getUserMedia + AudioWorklet startup takes >50ms.
+  if (socket.waitForOpen && socket.sendSessionSettings) {
+    socket.waitForOpen().then(() => {
+      console.log('[voice-lib/hume] Socket open — sending session_settings (linear16, 48kHz, mono)');
+      try {
+        socket.sendSessionSettings!({
+          audio: {
+            encoding: 'linear16',
+            sampleRate: 48000,
+            channels: 1,
+          },
+        });
+      } catch (e) {
+        console.warn('[voice-lib/hume] sendSessionSettings failed:', e);
+      }
+    }).catch((e) => {
+      console.warn('[voice-lib/hume] waitForOpen rejected before session_settings send:', e);
+    });
+  } else {
+    console.warn('[voice-lib/hume] SDK does not expose waitForOpen/sendSessionSettings — session_settings skipped. Upgrade hume SDK ≥0.9.');
+  }
+
+  // ── Initialize audio I/O ───────────────────────────────────────────────
+  // This sets up:
+  //   - Mic capture → 20ms frames → base64 PCM16 → socket.sendAudioInput()
+  //   - audio_output → decode → AudioContext playback queue
+  //   - AnalyserNode on both paths for frequency/volume data
+  let audioIO: HumeAudioIOHandles;
+  try {
+    audioIO = await createHumeAudioIO({
+      socket,
+      inputDeviceId: opts.inputDeviceId,
+      outputDeviceId: opts.outputDeviceId,
+    });
+    console.log('[voice-lib/hume] Audio I/O initialized (AudioWorklet mic capture, Web Audio playback)');
+  } catch (err) {
+    // If audio init fails, close the socket and bail
+    try { socket.close(); } catch { /* ignore */ }
+    throw new ConvAIError({
+      code: 'HUME_AUDIO_INIT_FAILED',
+      type: 'config_invalid',
+      provider: 'hume',
+      message: `Failed to initialize Hume audio I/O: ${err instanceof Error ? err.message : String(err)}`,
+      retryable: false,
+      cause: err,
+    });
+  }
+
+  // Emit 'connected' after audio is ready
   opts.onStatusChange('connected');
 
-  // ── Wire socket events to our callbacks ────────────────────────────────
-  // Event names match what the Hume SDK emits on the chat socket. If the
-  // SDK shape diverges, this is where to look.
+  // ── Wire socket events to callbacks + audio playback ───────────────────
   socket.on('message', (msg: unknown) => {
     const m = msg as Record<string, unknown>;
     const type = m.type as string | undefined;
@@ -193,29 +227,36 @@ export async function openHumeSession(
         opts.onInterruption({ eventId });
         break;
       }
-      case 'audio_output':
-        // Agent is producing audio. Set status if not already speaking.
+      case 'audio_output': {
+        // *** THE FIX: actually play the audio instead of dropping it ***
+        const audioData = (m as Record<string, unknown>).data as string | undefined;
+        if (audioData) {
+          audioIO.feedAudioOutput(audioData);
+        }
         opts.onStatusChange('agent-speaking');
         break;
+      }
       case 'chat_metadata':
-        // First message after connect; we don't currently capture
-        // chat_group_id back into the SessionHandle._ctx (would need a
-        // round-trip back to the server-side handle). Skip for v0.4.3 —
-        // resume support requires reconnecting via the route handler.
+        // First message after connect; we don't capture chat_group_id
+        // back into the session handle yet. Skip for now.
         break;
     }
   });
 
   socket.on('error', (err: unknown) => {
+    console.error('[voice-lib/hume] WebSocket error:', err);
     opts.onError(err instanceof Error ? err.message : 'Hume session error');
   });
 
-  socket.on('close', () => {
+  socket.on('close', (event?: any) => {
+    console.warn(`[voice-lib/hume] WebSocket closed. Code: ${event?.code}, Reason: ${event?.reason}`);
+    audioIO.destroy();
     opts.onStatusChange('idle');
   });
 
   return {
     end: async () => {
+      audioIO.destroy();
       try {
         socket.close();
       } catch {
@@ -227,7 +268,7 @@ export async function openHumeSession(
         code: 'NOT_SUPPORTED',
         type: 'config_invalid',
         provider: 'hume',
-        message: 'changeInputDevice is not yet supported on the Hume backend. Targeted for v0.4.3.1.',
+        message: 'changeInputDevice is not yet supported on the Hume backend. Requires audio pipeline rebuild.',
         retryable: false,
       });
     },
@@ -236,16 +277,12 @@ export async function openHumeSession(
         code: 'NOT_SUPPORTED',
         type: 'config_invalid',
         provider: 'hume',
-        message: 'changeOutputDevice is not yet supported on the Hume backend. Targeted for v0.4.3.1.',
+        message: 'changeOutputDevice is not yet supported on the Hume backend. Requires audio pipeline rebuild.',
         retryable: false,
       });
     },
-    // v0.4.3 limitation: frequency data plumbing for Hume requires wiring our
-    // own Web Audio AnalyserNode against the SDK-managed MediaStreams. Returning
-    // empty arrays so consumers don't crash; <VoiceWaveform> / useInputBands /
-    // useOutputBands will show flat output during Hume sessions until v0.4.3.1.
-    getInputByteFrequencyData: () => new Uint8Array(0),
-    getOutputByteFrequencyData: () => new Uint8Array(0),
-    getOutputVolume: () => 0,
+    getInputByteFrequencyData: () => audioIO.getInputByteFrequencyData(),
+    getOutputByteFrequencyData: () => audioIO.getOutputByteFrequencyData(),
+    getOutputVolume: () => audioIO.getOutputVolume(),
   };
 }
