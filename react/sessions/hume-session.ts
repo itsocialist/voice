@@ -69,7 +69,7 @@ async function loadHumeSDK(): Promise<{ HumeClient: HumeClientCtor }> {
     // tsc to error when 'hume' isn't installed in CI. Cast at the call
     // site to the loose type above.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const mod = await import(/* @vite-ignore */ /* webpackIgnore: true */ 'hume' as any);
+    const mod = await import(/* @vite-ignore */ 'hume' as any);
     return mod as { HumeClient: HumeClientCtor };
   } catch (err) {
     throw new ConvAIError({

@@ -16,6 +16,7 @@
  */
 
 import type {
+  ConvAIClientOverrides,
   ConvAIAgentConfig,
   ConvAIAgentResult,
   ConvAILLMConfig,
@@ -276,6 +277,18 @@ export async function createConvAIAgent(
     headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       name: config.agent.agentName,
+      ...(config.enableOverrides
+        ? {
+            platform_settings: {
+              overrides: {
+                conversation_config_override: {
+                  agent: { prompt: { prompt: true }, first_message: true, language: false },
+                  tts: { voice_id: true },
+                },
+              },
+            },
+          }
+        : {}),
       conversation_config: {
         agent: {
           prompt: buildPromptPayload(config.agent.systemPrompt, config.llm),
@@ -349,6 +362,19 @@ export async function resolveUniversalAgent(
     method: 'POST',
     headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      ...(baseConfig.enableOverrides
+        ? {
+            platform_settings: {
+              overrides: {
+                conversation_config_override: {
+                  agent: { prompt: { prompt: true }, first_message: true, language: false },
+                  tts: { voice_id: true },
+                },
+              },
+            },
+          }
+        : {}),
+
       name,
       conversation_config: {
         agent: {
@@ -396,58 +422,28 @@ export async function getSignedUrlWithOverrides(
 ): Promise<ConvAIAgentResult> {
   const key = resolveKey(apiKey);
   const timeoutMs = 15000;
-  const turnPayload = buildTurnDetectionPayload(overrides.vad);
 
-  const conversationConfigOverride: Record<string, unknown> = {};
-
-  // Agent overrides: prompt (with llm/temperature/max_tokens), first_message
-  const hasLLMOverride = overrides.llm && (
-    overrides.llm.model !== undefined ||
-    overrides.llm.temperature !== undefined ||
-    overrides.llm.maxTokens !== undefined
+  // RQ-12: the signed-url endpoint is a GET and accepts NO override payload —
+  // the previous POST-with-body returned 405 against the current API. Per-session
+  // overrides now travel client-side: the SDK transmits `overrides` as
+  // conversation_initiation_client_data when the session opens, so we return an
+  // SDK-shaped overrides object for the route to forward to the browser.
+  //
+  // Supported per-session (and only if the agent was created with
+  // `enableOverrides: true` — see createConvAIAgent/resolveUniversalAgent):
+  //   agent.systemPrompt → overrides.agent.prompt.prompt
+  //   agent.firstMessage → overrides.agent.firstMessage
+  //   agent.voiceId      → overrides.tts.voiceId
+  // NOT supported per-session by ElevenLabs (configure on the base agent):
+  //   llm model/temperature/maxTokens, vad/turn detection.
+  const res = await fetch(
+    `${ELEVENLABS_API}/convai/conversation/get-signed-url?agent_id=${encodeURIComponent(agentId)}`,
+    {
+      method: 'GET',
+      headers: { 'xi-api-key': key },
+      signal: signal(timeoutMs),
+    },
   );
-  const systemPromptOverride = overrides.agent?.systemPrompt;
-  const firstMessageOverride = overrides.agent?.firstMessage;
-  if (systemPromptOverride !== undefined || firstMessageOverride !== undefined || hasLLMOverride) {
-    const agentOverride: Record<string, unknown> = {};
-    if (systemPromptOverride !== undefined || hasLLMOverride) {
-      // Build prompt override field-by-field — only include keys explicitly
-      // overridden. ElevenLabs treats every included key as an override, so
-      // sending prompt: '' would wipe the base systemPrompt.
-      const promptOverride: Record<string, unknown> = {};
-      if (systemPromptOverride !== undefined) promptOverride.prompt = systemPromptOverride;
-      if (overrides.llm?.model !== undefined) promptOverride.llm = overrides.llm.model;
-      if (overrides.llm?.temperature !== undefined) promptOverride.temperature = overrides.llm.temperature;
-      if (overrides.llm?.maxTokens !== undefined) promptOverride.max_tokens = overrides.llm.maxTokens;
-      agentOverride.prompt = promptOverride;
-    }
-    if (firstMessageOverride !== undefined) {
-      agentOverride.first_message = firstMessageOverride;
-    }
-    conversationConfigOverride.agent = agentOverride;
-  }
-
-  // TTS overrides: voice_id, expressive_mode, suggested_audio_tags
-  const ttsOverride: Record<string, unknown> = {};
-  if (overrides.agent?.voiceId !== undefined) ttsOverride.voice_id = overrides.agent.voiceId;
-  if (overrides.tts?.expressiveMode !== undefined) ttsOverride.expressive_mode = overrides.tts.expressiveMode;
-  const normalizedTags = normalizeAudioTags(overrides.tts?.suggestedAudioTags);
-  if (normalizedTags) ttsOverride.suggested_audio_tags = normalizedTags;
-  if (Object.keys(ttsOverride).length > 0) {
-    conversationConfigOverride.tts = ttsOverride;
-  }
-
-  if (turnPayload) conversationConfigOverride.turn = turnPayload;
-
-  const res = await fetch(`${ELEVENLABS_API}/convai/conversation/get_signed_url`, {
-    method: 'POST',
-    headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      agent_id: agentId,
-      conversation_config_override: conversationConfigOverride,
-    }),
-    signal: signal(timeoutMs),
-  });
 
   if (!res.ok) {
     throw await errorFromResponse(
@@ -458,7 +454,26 @@ export async function getSignedUrlWithOverrides(
   }
 
   const data = await res.json();
-  return { agentId, signedUrl: data.signed_url };
+
+  const clientOverrides: ConvAIClientOverrides = {};
+  if (overrides.agent?.systemPrompt !== undefined || overrides.agent?.firstMessage !== undefined) {
+    clientOverrides.agent = {};
+    if (overrides.agent.systemPrompt !== undefined) {
+      clientOverrides.agent.prompt = { prompt: overrides.agent.systemPrompt };
+    }
+    if (overrides.agent.firstMessage !== undefined) {
+      clientOverrides.agent.firstMessage = overrides.agent.firstMessage;
+    }
+  }
+  if (overrides.agent?.voiceId !== undefined) {
+    clientOverrides.tts = { voiceId: overrides.agent.voiceId };
+  }
+
+  return {
+    agentId,
+    signedUrl: data.signed_url,
+    overrides: Object.keys(clientOverrides).length > 0 ? clientOverrides : undefined,
+  };
 }
 
 /** Delete an agent — call on session end for cleanup */

@@ -106,6 +106,11 @@ export interface OpenSessionOptions extends OpenSessionCallbacks {
  * don't set it default to `'elevenlabs'` for back-compat.
  */
 export interface ConvAIRouteResponse {
+  /** SDK-shaped per-session overrides forwarded by the agent route (RQ-12) */
+  overrides?: {
+    agent?: { prompt?: { prompt?: string }; firstMessage?: string; language?: string };
+    tts?: { voiceId?: string };
+  };
   /**
    * Which backend produced this session. Optional for back-compat; defaults
    * to `'elevenlabs'` when missing.

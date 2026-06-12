@@ -1,5 +1,29 @@
 # Changelog
 
+
+## v0.4.6 — 2026-06-11
+
+**Fixed (RQ-12, fixes #1):** `getSignedUrlWithOverrides` now works against the current
+ElevenLabs API. It was POSTing an override payload to `get_signed_url` (405 Method Not
+Allowed); the live endpoint is `GET get-signed-url?agent_id=…` with no body. Per-session
+overrides now return SDK-shaped on the result (`overrides: ConvAIClientOverrides`) for
+routes to forward; `openElevenLabsSession` applies `data.overrides` at `startSession`
+(transmitted as `conversation_initiation_client_data`).
+
+**Added (RQ-12):** `ConvAIAgentConfig.enableOverrides` — `createConvAIAgent` /
+`resolveUniversalAgent` create agents with `platform_settings.overrides` permissions
+(prompt, first_message, tts.voice_id) so per-session overrides are honored.
+
+**Behavioral note:** llm model/temperature/maxTokens and VAD are NOT per-session
+overridable by ElevenLabs — configure them on the base agent. The old surface silently
+implied otherwise.
+
+**Fixed (RQ-13, fixes #2):** published dist no longer carries `/* webpackIgnore: true */`
+on the optional `import('hume')` — Next.js/Turbopack consumers build clean without
+patch-package workarounds. (`@vite-ignore` retained.)
+
+Versions 0.4.4/0.4.5 were burned by unpublished local tarballs and are skipped.
+
 All notable changes to `@itsocialist/voice` are documented here.
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
