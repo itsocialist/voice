@@ -287,6 +287,13 @@ export interface ConvAISessionPolicy {
  * `systemPrompt`, `voiceId`, etc.). Use the nested shape.
  */
 export interface ConvAIAgentConfig {
+  /**
+   * Create the agent with conversation_config_override permissions enabled
+   * (prompt, first_message, tts.voice_id) so per-session overrides from
+   * getSignedUrlWithOverrides are honored. Required for the universal-agent
+   * pattern. Default false. (RQ-12)
+   */
+  enableOverrides?: boolean;
   agent: ConvAIAgentIdentity;
   llm?: ConvAILLMConfig;
   tts?: ConvAITTSConfigGroup;
@@ -300,12 +307,29 @@ export interface ConvAIAgentConfig {
  */
 export type ConvAIAgentConfigNested = ConvAIAgentConfig;
 
+/**
+ * SDK-shaped per-session overrides (camelCase — matches @elevenlabs/client
+ * SessionConfig.overrides). Returned by getSignedUrlWithOverrides; routes
+ * forward it to the browser, where the react session layer applies it at
+ * startSession (transmitted as conversation_initiation_client_data).
+ */
+export interface ConvAIClientOverrides {
+  agent?: {
+    prompt?: { prompt?: string };
+    firstMessage?: string;
+    language?: string;
+  };
+  tts?: { voiceId?: string };
+}
+
 export interface ConvAIAgentResult {
   agentId: string;
   /** Signed WebSocket URL (legacy — valid ~15 min) */
   signedUrl?: string;
   /** WebRTC conversation token (newer API) */
   conversationToken?: string;
+  /** Forward to the client; applied at session open (RQ-12) */
+  overrides?: ConvAIClientOverrides;
 }
 
 /**

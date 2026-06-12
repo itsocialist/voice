@@ -53,6 +53,11 @@ export async function openElevenLabsSession(
     });
   }
 
+  // RQ-12: per-session overrides (prompt/firstMessage/voiceId) ride the
+  // session open as conversation_initiation_client_data. Only honored if the
+  // agent was created with enableOverrides.
+  if (data.overrides) sessionConfig.overrides = data.overrides;
+
   // Top-level inputDeviceId / outputDeviceId. WebSocket path honors these at
   // startSession; WebRTC path needs a separate changeInputDevice call after
   // onConnect (v0.2.1 fix — handled below).
