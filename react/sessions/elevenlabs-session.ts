@@ -127,5 +127,13 @@ export async function openElevenLabsSession(
     getInputByteFrequencyData: () => conversation.getInputByteFrequencyData(),
     getOutputByteFrequencyData: () => conversation.getOutputByteFrequencyData(),
     getOutputVolume: () => conversation.getOutputVolume(),
+    // RQ-16: surface the SDK's sendUserMessage so apps can drive the agent on a timer.
+    sendUserMessage: (text: string) => {
+      try {
+        (conversation as unknown as { sendUserMessage?: (t: string) => void }).sendUserMessage?.(text);
+      } catch (err) {
+        console.warn('[voice-lib] sendUserMessage failed:', err);
+      }
+    },
   };
 }

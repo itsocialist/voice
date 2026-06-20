@@ -64,6 +64,15 @@ export interface ConversationSession {
    * `getOutputByteFrequencyData()` depending on what they need.
    */
   getOutputVolume(): number;
+
+  /**
+   * Inject a text message as if from the user, which triggers an agent response
+   * (RQ-16). Lets an app drive the agent on its own clock — e.g. a timer that pokes
+   * an "interrupter" persona to keep talking / cut back in, since neither backend
+   * exposes native talk-over-the-user. ElevenLabs: maps to the SDK's
+   * `sendUserMessage`. Optional — backends that can't trigger a turn omit it (no-op).
+   */
+  sendUserMessage?(text: string): void;
 }
 
 /**

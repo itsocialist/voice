@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.8 — 2026-06-13
+
+### Added
+- **`sendUserMessage(text)` on `useVoiceDuplex` / `useConversation`** (RQ-16). Surfaces
+  the ElevenLabs SDK's `sendUserMessage` so an app can drive the agent on its OWN clock —
+  inject a message that triggers an agent turn. Built for an "interrupter" training drill:
+  neither backend exposes native talk-over-the-user, so the consumer runs a timer that pokes
+  a droning opponent persona to keep talking / cut back in. Added to the `SessionAdapter`
+  interface (optional) and the ElevenLabs session adapter; Hume omits it (no-op) since EVI
+  has no equivalent trigger. Forwarded through `useConversation`'s result. Additive, no
+  behavior change to existing sessions.
+
+
 ## 0.4.7 — 2026-06-12
 
 ### Fixed

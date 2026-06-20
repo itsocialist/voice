@@ -73,6 +73,12 @@ export interface UseConversationResult {
   changeOutputDevice: (outputDeviceId: string) => Promise<void>;
   getInputByteFrequencyData?: () => Uint8Array;
   getOutputByteFrequencyData?: () => Uint8Array;
+  /**
+   * Inject a text message as if from the user, triggering an agent response (RQ-16).
+   * Drive the agent on your own clock — e.g. a timer that pokes an interrupter persona
+   * to keep talking. No-op when idle or on a backend that can't trigger a turn (Hume).
+   */
+  sendUserMessage: (text: string) => void;
 }
 
 export function useConversation(options: UseConversationOptions): UseConversationResult {
@@ -245,6 +251,10 @@ export function useConversation(options: UseConversationOptions): UseConversatio
     return sessionRef.current?.getOutputByteFrequencyData() ?? new Uint8Array(0);
   }, []);
 
+  const sendUserMessage = useCallback((text: string): void => {
+    sessionRef.current?.sendUserMessage?.(text);
+  }, []);
+
   return {
     status,
     isSpeaking: status === 'agent-speaking',
@@ -258,5 +268,6 @@ export function useConversation(options: UseConversationOptions): UseConversatio
     changeOutputDevice,
     getInputByteFrequencyData,
     getOutputByteFrequencyData,
+    sendUserMessage,
   };
 }
