@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **New ElevenLabs agents require authentication.** `createConvAIAgent()` and
+  `resolveUniversalAgent()` now set `platform_settings.auth.enable_auth`. Sessions must start with
+  the returned `signedUrl` or `conversationToken`, which the hook and route handlers already use.
+  Code that connects with a bare agent ID must switch to `getSignedUrl(agentId)`.
+
 ## 0.4.8 — 2026-06-13
 
 ### Added

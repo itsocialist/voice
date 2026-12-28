@@ -248,6 +248,21 @@ function buildTtsPayload(
   };
 }
 
+/** Every agent requires a signed URL or token to start a session; an agent ID alone is not enough. */
+function buildPlatformSettings(enableOverrides?: boolean) {
+  return {
+    auth: { enable_auth: true },
+    ...(enableOverrides && {
+      overrides: {
+        conversation_config_override: {
+          agent: { prompt: { prompt: true }, first_message: true, language: false },
+          tts: { voice_id: true },
+        },
+      },
+    }),
+  };
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
@@ -277,18 +292,7 @@ export async function createConvAIAgent(
     headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       name: config.agent.agentName,
-      ...(config.enableOverrides
-        ? {
-            platform_settings: {
-              overrides: {
-                conversation_config_override: {
-                  agent: { prompt: { prompt: true }, first_message: true, language: false },
-                  tts: { voice_id: true },
-                },
-              },
-            },
-          }
-        : {}),
+      platform_settings: buildPlatformSettings(config.enableOverrides),
       conversation_config: {
         agent: {
           prompt: buildPromptPayload(config.agent.systemPrompt, config.llm),
@@ -362,18 +366,7 @@ export async function resolveUniversalAgent(
     method: 'POST',
     headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      ...(baseConfig.enableOverrides
-        ? {
-            platform_settings: {
-              overrides: {
-                conversation_config_override: {
-                  agent: { prompt: { prompt: true }, first_message: true, language: false },
-                  tts: { voice_id: true },
-                },
-              },
-            },
-          }
-        : {}),
+      platform_settings: buildPlatformSettings(baseConfig.enableOverrides),
 
       name,
       conversation_config: {
